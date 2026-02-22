@@ -9,7 +9,7 @@
 extern crate libc;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::*;
+use windows_sys::Win32::Foundation::*;
 
 use std::error::Error;
 use std::ffi::c_void;
@@ -39,7 +39,7 @@ fn page_size() -> usize {
 
 #[cfg(windows)]
 fn page_size() -> usize {
-    use windows::Win32::System::SystemInformation::GetSystemInfo;
+    use windows_sys::Win32::System::SystemInformation::GetSystemInfo;
 
     unsafe {
         let mut info = mem::zeroed();
@@ -301,7 +301,7 @@ impl MemoryMap {
     /// Create a new mapping with the given `options`, at least `min_len` bytes long.
     #[allow(non_snake_case)]
     pub fn new(min_len: usize, options: &[MapOption]) -> Result<MemoryMap, MapError> {
-        use windows::Win32::System::Memory::*;
+        use windows_sys::Win32::System::Memory::*;
 
         let mut lpAddress: *const c_void = ptr::null_mut();
         let mut readable = false;
@@ -356,12 +356,11 @@ impl MemoryMap {
             };
             unsafe {
                 let hFile = handle;
-                let mapping = CreateFileMappingW(hFile, None, flProtect, 0, 0, None);
-                if mapping.is_err() {
+                let mapping = CreateFileMappingW(hFile, ptr::null(), flProtect, 0, 0, ptr::null());
+                if mapping.is_null() {
                     return Err(ErrCreateFileMappingW(errno()));
                 }
-                let mapping = mapping.unwrap();
-                if errno() == ERROR_ALREADY_EXISTS.0 as i32 {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
                     return Err(ErrAlreadyExists);
                 }
                 let r = MapViewOfFile(
@@ -376,7 +375,7 @@ impl MemoryMap {
                     _ => Ok(MemoryMap {
                         data: r.Value as *mut u8,
                         len: len,
-                        kind: MapFile(mapping.0 as *const u8),
+                        kind: MapFile(mapping as *const u8),
                     }),
                 }
             }
@@ -385,8 +384,7 @@ impl MemoryMap {
                 return Err(ErrUnsupOffset);
             }
 
-            let r =
-                unsafe { VirtualAlloc(Some(lpAddress), len, MEM_COMMIT | MEM_RESERVE, flProtect) };
+            let r = unsafe { VirtualAlloc(lpAddress, len, MEM_COMMIT | MEM_RESERVE, flProtect) };
             match r as usize {
                 0 => Err(ErrVirtualAlloc(errno())),
                 _ => Ok(MemoryMap {
@@ -401,7 +399,7 @@ impl MemoryMap {
     /// Granularity of MapAddr() and MapOffset() parameter values.
     /// This may be greater than the value returned by page_size().
     pub fn granularity() -> usize {
-        use windows::Win32::System::SystemInformation::GetSystemInfo;
+        use windows_sys::Win32::System::SystemInformation::GetSystemInfo;
 
         unsafe {
             let mut info = mem::zeroed();
@@ -417,7 +415,7 @@ impl Drop for MemoryMap {
     /// Unmap the mapping. Panics the task if any of `VirtualFree`,
     /// `UnmapViewOfFile`, or `CloseHandle` fail.
     fn drop(&mut self) {
-        use windows::Win32::System::Memory::*;
+        use windows_sys::Win32::System::Memory::*;
 
         if self.len == 0 {
             return;
@@ -426,19 +424,18 @@ impl Drop for MemoryMap {
         unsafe {
             match self.kind {
                 MapVirtual => {
-                    if VirtualFree(self.data as *mut _, 0, MEM_RELEASE).is_err() {
+                    if VirtualFree(self.data as *mut _, 0, MEM_RELEASE) == 0 {
                         println!("VirtualFree failed: {}", errno());
                     }
                 }
                 MapFile(mapping) => {
                     if UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                         Value: self.data as *mut c_void,
-                    })
-                    .is_err()
+                    }) == 0
                     {
                         println!("UnmapViewOfFile failed: {}", errno());
                     }
-                    if CloseHandle(HANDLE(mapping as *mut c_void)).is_err() {
+                    if CloseHandle(mapping as *mut c_void) == 0 {
                         println!("CloseHandle failed: {}", errno());
                     }
                 }
@@ -502,7 +499,7 @@ mod tests {
         #[cfg(windows)]
         fn get_fd(file: &fs::File) -> HANDLE {
             use std::os::windows::io::AsRawHandle;
-            HANDLE(file.as_raw_handle())
+            file.as_raw_handle() as HANDLE
         }
 
         let tmpdir = tempdir::TempDir::new("").unwrap();
